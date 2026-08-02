@@ -26,20 +26,28 @@ target_include_directories(libslic3r_cli_thumbnails PUBLIC ${CMAKE_CURRENT_SOURC
 # the GCode/ThumbnailData and PrintConfig types we use. No wxWidgets pulled in.
 target_link_libraries(libslic3r_cli_thumbnails PUBLIC libslic3r)
 
-# GL function loading: GLEW (the deps bundle already builds it; PrusaSlicer's
-# top-level CMakeLists.txt calls find_package(GLEW REQUIRED) unconditionally).
-target_link_libraries(libslic3r_cli_thumbnails PUBLIC GLEW::GLEW OpenGL::GL)
-
 # Platform offscreen-context libs.
 if(APPLE)
-    # CGL lives in the OpenGL framework. OpenGL::GL covers this on macOS; add
-    # explicitly for clarity + to silence deprecation warnings on the .cpp file.
+    # The bundled GLEW target may carry a Homebrew libGL dependency from the
+    # machine that built it. Link the selected GLEW library directly and use
+    # Apple's OpenGL framework so the CLI remains deployable.
+    get_target_property(_glew_include_dirs GLEW::GLEW INTERFACE_INCLUDE_DIRECTORIES)
+    get_target_property(_glew_compile_definitions GLEW::GLEW INTERFACE_COMPILE_DEFINITIONS)
+    if(_glew_include_dirs)
+        target_include_directories(libslic3r_cli_thumbnails PRIVATE ${_glew_include_dirs})
+    endif()
+    if(_glew_compile_definitions)
+        target_compile_definitions(libslic3r_cli_thumbnails PRIVATE ${_glew_compile_definitions})
+    endif()
+    target_link_libraries(libslic3r_cli_thumbnails PUBLIC "$<TARGET_FILE:GLEW::GLEW>" "-framework OpenGL")
     target_compile_options(libslic3r_cli_thumbnails PRIVATE -Wno-deprecated-declarations)
 elseif(WIN32)
+    target_link_libraries(libslic3r_cli_thumbnails PUBLIC GLEW::GLEW OpenGL::GL)
     # opengl32.lib covers WGL symbols; OpenGL::GL brings it in. gdi32/user32
     # for window creation.
     target_link_libraries(libslic3r_cli_thumbnails PUBLIC gdi32 user32)
 elseif(UNIX)
+    target_link_libraries(libslic3r_cli_thumbnails PUBLIC GLEW::GLEW OpenGL::GL)
     # EGL is separate from the core OpenGL lib on Linux.
     find_package(OpenGL COMPONENTS EGL)
     if(TARGET OpenGL::EGL)
@@ -48,6 +56,8 @@ elseif(UNIX)
         # Older CMake / Mesa without the EGL component: fall back to plain -lEGL.
         target_link_libraries(libslic3r_cli_thumbnails PUBLIC EGL)
     endif()
+else()
+    target_link_libraries(libslic3r_cli_thumbnails PUBLIC GLEW::GLEW OpenGL::GL)
 endif()
 
 # source_group for IDE clarity
