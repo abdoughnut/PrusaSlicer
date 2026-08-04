@@ -214,18 +214,26 @@ std::vector<ColorRGBA> build_extruder_colors(const DynamicPrintConfig &cfg)
 }
 
 // Extruder index used by a given volume, 1-based (PrusaSlicer convention).
-// Falls back up the chain: volume.config -> object.config -> 1.
+// Falls back up the chain: volume.config -> object.config -> the effective
+// perimeter extruder -> 1. normalize_fdm() converts a global `--extruder`
+// selection into the feature-specific extruder options before rendering.
 // ModelConfig is not a ConfigBase subclass — it wraps DynamicPrintConfig
 // internally and only exposes the non-templated option() — so we cast
 // explicitly here instead of using the template form from ConfigOptionResolver.
-int extruder_id_for_volume(const ModelObject &obj, const ModelVolume &vol)
+int extruder_id_for_volume(const ModelObject &obj, const ModelVolume &vol,
+                           const DynamicPrintConfig &print_config)
 {
     if (const auto *opt = vol.config.option("extruder"))
         if (const auto *v = dynamic_cast<const ConfigOptionInt *>(opt))
-            return std::max(1, v->value);
+            if (v->value > 0)
+                return v->value;
     if (const auto *opt = obj.config.option("extruder"))
         if (const auto *v = dynamic_cast<const ConfigOptionInt *>(opt))
-            return std::max(1, v->value);
+            if (v->value > 0)
+                return v->value;
+    if (const auto *opt = print_config.option<ConfigOptionInt>("perimeter_extruder"))
+        if (opt->value > 0)
+            return opt->value;
     return 1;
 }
 
@@ -329,7 +337,7 @@ ThumbnailsList render_thumbnails(const Model &model,
         if (!obj) continue;
         for (const ModelVolume *vol : obj->volumes) {
             if (!vol || !vol->is_model_part()) continue;
-            const int extruder_id = extruder_id_for_volume(*obj, *vol);
+            const int extruder_id = extruder_id_for_volume(*obj, *vol, print_config);
             const ColorRGBA color = extruder_colors[std::min<size_t>(
                 static_cast<size_t>(extruder_id - 1), extruder_colors.size() - 1)];
             for (const ModelInstance *inst : obj->instances) {
