@@ -207,9 +207,26 @@ static std::function<ThumbnailsList(const ThumbnailsParams&)> get_thumbnail_gene
     const Model& model,
     const DynamicPrintConfig& print_config)
 {
+    // export_gcode invokes the callback synchronously while the model and config are alive.
+    auto render = [&model, &print_config](const ThumbnailsParams& params) -> ThumbnailsList {
+        try {
+            return Slic3r::CLIThumbnails::render_thumbnails(
+                model, print_config, params, Slic3r::resources_dir());
+        } catch (const std::exception& ex) {
+            boost::nowide::cerr << "CLI thumbnail render failed: " << ex.what() << std::endl;
+            return {};
+        } catch (...) {
+            boost::nowide::cerr << "CLI thumbnail render failed: unknown exception" << std::endl;
+            return {};
+        }
+    };
+
     if (boost::iends_with(filename, ".3mf")) {
-        return [filename](const ThumbnailsParams& params) {
-            ThumbnailsList list_out;
+        return [filename, render](const ThumbnailsParams& params) {
+            // Embedded thumbnails may be stale. Use them only if offscreen rendering failed.
+            ThumbnailsList list_out = render(params);
+            if (!list_out.empty())
+                return list_out;
 
             mz_zip_archive archive;
             mz_zip_zero_struct(&archive);
@@ -255,29 +272,7 @@ static std::function<ThumbnailsList(const ThumbnailsParams&)> get_thumbnail_gene
         };
     }
 
-    // Non-3MF input: render thumbnails into an offscreen OpenGL context.
-    // On any failure (no GPU/driver, missing resources, bad shader), the
-    // renderer returns an empty list and the CLI proceeds unchanged from
-    // the pre-#7878 behaviour.
-    //
-    // Capture-by-reference is deliberate: `model` and `print_config` are the
-    // lambda caller's parameters, which alias `fff_print.model()` and the
-    // `print_config` local in process_actions(). Both outlive the callback.
-    // This lambda must only be invoked synchronously from within the same
-    // `export_gcode()` call that receives it; the 3MF branch above does not
-    // have this constraint because it captures by value.
-    return [&model, &print_config](const ThumbnailsParams& params) -> ThumbnailsList {
-        try {
-            return Slic3r::CLIThumbnails::render_thumbnails(
-                model, print_config, params, Slic3r::resources_dir());
-        } catch (const std::exception& ex) {
-            boost::nowide::cerr << "CLI thumbnail render failed: " << ex.what() << std::endl;
-            return {};
-        } catch (...) {
-            boost::nowide::cerr << "CLI thumbnail render failed: unknown exception" << std::endl;
-            return {};
-        }
-    };
+    return render;
 }
 
 static void update_instances_outside_state(Model& model, const DynamicPrintConfig& config)

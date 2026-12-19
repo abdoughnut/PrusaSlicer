@@ -92,8 +92,7 @@ struct MeshBuffers
 {
     GLuint        vao         = 0;
     GLuint        vbo         = 0;
-    GLuint        ibo         = 0;
-    GLsizei       index_count = 0;
+    GLsizei       vertex_count = 0;
     Transform3d   world       = Transform3d::Identity();
     ColorRGBA     color       = ColorRGBA::GRAY();
     BoundingBoxf3 local_box;
@@ -108,46 +107,18 @@ MeshBuffers upload_mesh(const TriangleMesh &mesh, GLuint prog)
     MeshBuffers mb;
     if (nv == 0 || nt == 0) return mb;
 
-    // Smooth vertex normals: each vertex gets the normalized sum of the
-    // face normals of the triangles it belongs to. Use `auto` throughout
-    // because stl_vertex / stl_triangle_vertex_indices are Eigen matrix
-    // types with DontAlign that don't bind to plain Vec3f / Vec3i refs.
-    std::vector<Vec3f> normals(nv, Vec3f::Zero());
+    // A shared position can belong to both a flat wall and an engraved edge.
+    // Keep a normal per corner so lighting cannot bleed across that edge.
+    std::vector<float> verts;
+    verts.reserve(nt * 3 * 6);
     for (const auto &tri : its.indices) {
-        const auto &a = its.vertices[tri[0]];
-        const auto &b = its.vertices[tri[1]];
-        const auto &c = its.vertices[tri[2]];
-        Vec3f n = (Vec3f(b) - Vec3f(a)).cross(Vec3f(c) - Vec3f(a));
-        const float m = n.norm();
-        if (m > 0.0f) n /= m;
-        normals[tri[0]] += n;
-        normals[tri[1]] += n;
-        normals[tri[2]] += n;
+        const Vec3f n = its_face_normal(its, tri);
+        for (int corner = 0; corner < 3; ++corner) {
+            const auto &v = its.vertices[tri[corner]];
+            verts.insert(verts.end(), {v.x(), v.y(), v.z(), n.x(), n.y(), n.z()});
+        }
     }
-    for (Vec3f &n : normals) {
-        const float m = n.norm();
-        n = (m > 0.0f) ? (n / m) : Vec3f(0.0f, 0.0f, 1.0f);
-    }
-
-    std::vector<float> verts(nv * 6);
-    for (size_t i = 0; i < nv; ++i) {
-        const auto &v = its.vertices[i];
-        verts[i * 6 + 0] = v.x();
-        verts[i * 6 + 1] = v.y();
-        verts[i * 6 + 2] = v.z();
-        verts[i * 6 + 3] = normals[i].x();
-        verts[i * 6 + 4] = normals[i].y();
-        verts[i * 6 + 5] = normals[i].z();
-    }
-    std::vector<uint32_t> idx(nt * 3);
-    for (size_t i = 0; i < nt; ++i) {
-        const auto &t = its.indices[i];
-        idx[i * 3 + 0] = static_cast<uint32_t>(t[0]);
-        idx[i * 3 + 1] = static_cast<uint32_t>(t[1]);
-        idx[i * 3 + 2] = static_cast<uint32_t>(t[2]);
-    }
-
-    mb.index_count = static_cast<GLsizei>(nt * 3);
+    mb.vertex_count = static_cast<GLsizei>(nt * 3);
 
     glGenVertexArrays(1, &mb.vao);
     glBindVertexArray(mb.vao);
@@ -157,12 +128,6 @@ MeshBuffers upload_mesh(const TriangleMesh &mesh, GLuint prog)
     glBufferData(GL_ARRAY_BUFFER,
                  static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
                  verts.data(), GL_STATIC_DRAW);
-
-    glGenBuffers(1, &mb.ibo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mb.ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-                 static_cast<GLsizeiptr>(idx.size() * sizeof(uint32_t)),
-                 idx.data(), GL_STATIC_DRAW);
 
     const GLint loc_pos = glGetAttribLocation(prog, "v_position");
     const GLint loc_nrm = glGetAttribLocation(prog, "v_normal");
@@ -343,7 +308,7 @@ ThumbnailsList render_thumbnails(const Model &model,
             for (const ModelInstance *inst : obj->instances) {
                 if (!inst || !inst->printable) continue;
                 MeshBuffers mb = upload_mesh(vol->mesh(), prog);
-                if (mb.index_count == 0) continue;
+                if (mb.vertex_count == 0) continue;
                 mb.world = inst->get_matrix() * vol->get_matrix();
                 mb.color = color;
                 scene_box.merge(mb.local_box.transformed(mb.world));
@@ -354,7 +319,6 @@ ThumbnailsList render_thumbnails(const Model &model,
 
     auto cleanup_and_return = [&](ThumbnailsList result) -> ThumbnailsList {
         for (const MeshBuffers &mb : meshes) {
-            if (mb.ibo) glDeleteBuffers(1, &mb.ibo);
             if (mb.vbo) glDeleteBuffers(1, &mb.vbo);
             if (mb.vao) glDeleteVertexArrays(1, &mb.vao);
         }
@@ -499,7 +463,7 @@ ThumbnailsList render_thumbnails(const Model &model,
                             mb.color.b(), mb.color.a());
 
             glBindVertexArray(mb.vao);
-            glDrawElements(GL_TRIANGLES, mb.index_count, GL_UNSIGNED_INT, nullptr);
+            glDrawArrays(GL_TRIANGLES, 0, mb.vertex_count);
         }
 
         glFinish();
